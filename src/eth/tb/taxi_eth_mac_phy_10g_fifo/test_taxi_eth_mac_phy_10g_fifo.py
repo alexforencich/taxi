@@ -666,7 +666,7 @@ async def run_test_usxgmii(dut, gbx_cfg=None):
         await RisingEdge(dut.tx_clk)
 
 
-# cocotb-test
+# cocotb runner
 
 tests_dir = os.path.abspath(os.path.dirname(__file__))
 rtl_dir = os.path.abspath(os.path.join(tests_dir, '..', '..', 'rtl'))
@@ -758,8 +758,6 @@ def test_taxi_eth_mac_phy_10g_fifo(request, data_w, gbx_en, dic_en):
     sim = os.getenv("SIM", "verilator")
     waves = bool(int(os.getenv("WAVES", 0)))
 
-    sys.path.append(tests_dir)
-
     runner = get_runner(sim)
     runner.build(
         sources=sources,
@@ -773,6 +771,7 @@ def test_taxi_eth_mac_phy_10g_fifo(request, data_w, gbx_en, dic_en):
     runner.test(
         hdl_toplevel=toplevel,
         test_module=module,
+        test_dir=tests_dir,
         parameters=parameters,
         extra_env=extra_env,
         build_dir=sim_build,

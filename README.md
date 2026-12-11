@@ -279,4 +279,4 @@ Running the included testbenches requires the following packages:
 *  [cocotbext-pcie](https://github.com/alexforencich/cocotbext-pcie)
 *  [Verilator](https://www.veripool.org/verilator/)
 
-The testbenches can be run with pytest directly (requires [cocotb-test](https://github.com/themperek/cocotb-test)), pytest via tox, or via cocotb makefiles.
+The testbenches can be run with pytest directly, pytest via tox, or via cocotb makefiles.

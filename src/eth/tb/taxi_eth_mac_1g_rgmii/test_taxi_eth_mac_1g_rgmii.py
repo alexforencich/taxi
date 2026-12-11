@@ -17,7 +17,7 @@ import os
 from scapy.layers.l2 import Ether
 
 import pytest
-import cocotb_test.simulator
+from cocotb_tools.runner import get_runner
 
 import cocotb
 from cocotb.clock import Clock
@@ -691,7 +691,7 @@ async def run_test_pfc(dut, ifg=12, speed=1000e6):
     await RisingEdge(dut.tx_clk)
 
 
-# cocotb-test
+# cocotb runner
 
 tests_dir = os.path.abspath(os.path.dirname(__file__))
 rtl_dir = os.path.abspath(os.path.join(tests_dir, '..', '..', 'rtl'))
@@ -718,12 +718,12 @@ def test_taxi_eth_mac_1g_rgmii(request, pfc_en):
     module = os.path.splitext(os.path.basename(__file__))[0]
     toplevel = module
 
-    verilog_sources = [
+    sources = [
         os.path.join(tests_dir, f"{toplevel}.sv"),
         os.path.join(rtl_dir, f"{dut}.f"),
     ]
 
-    verilog_sources = process_f_files(verilog_sources)
+    sources = process_f_files(sources)
 
     parameters = {}
 
@@ -749,13 +749,27 @@ def test_taxi_eth_mac_1g_rgmii(request, pfc_en):
     sim_build = os.path.join(tests_dir, "sim_build",
         request.node.name.replace('[', '-').replace(']', ''))
 
-    cocotb_test.simulator.run(
-        simulator="verilator",
-        python_search=[tests_dir],
-        verilog_sources=verilog_sources,
-        toplevel=toplevel,
-        module=module,
+    timescale = ("1ns", "1fs")
+    sim = os.getenv("SIM", "verilator")
+    waves = bool(int(os.getenv("WAVES", 0)))
+
+    runner = get_runner(sim)
+    runner.build(
+        sources=sources,
+        hdl_toplevel=toplevel,
         parameters=parameters,
-        sim_build=sim_build,
+        always=True,
+        build_dir=sim_build,
+        timescale=timescale,
+        waves=waves,
+    )
+    runner.test(
+        hdl_toplevel=toplevel,
+        test_module=module,
+        test_dir=tests_dir,
+        parameters=parameters,
         extra_env=extra_env,
+        build_dir=sim_build,
+        timescale=timescale,
+        waves=waves,
     )

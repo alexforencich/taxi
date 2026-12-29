@@ -76,6 +76,10 @@ def cobs_decode(block):
 class Interface(object):
     def __init__(self):
         self._root = None
+        # Maximum single-request read size supported by the design, in bytes.
+        # Measured at runtime by node.MemoryNode.probe_max_read(); while None,
+        # reads are chunked at node.DEFAULT_MAX_READ.
+        self.max_read_size = None
 
     def send(self, packet):
         raise NotImplementedError()

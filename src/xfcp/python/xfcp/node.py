@@ -14,6 +14,12 @@ from . import packet
 
 node_types = []
 
+# Conservative maximum single-request read size, used until the interface
+# measures its actual limit via MemoryNode.probe_max_read(). Some designs
+# silently drop reads whose response exceeds an internal FIFO; staying at or
+# below this value is safe across known designs.
+DEFAULT_MAX_READ = 128
+
 
 def register(cls, ntype, prefix=16):
     prefix = min(max(int(prefix), 1), 16)
@@ -165,6 +171,15 @@ class Node(object):
     def count(self):
         return len(self.children)
 
+    def get_max_read_size(self):
+        """Effective maximum single-request transfer size, in bytes.
+
+        Returns the limit measured by MemoryNode.probe_max_read() on the
+        interface, or DEFAULT_MAX_READ if not yet measured. Applies to both
+        read and write requests, which are subject to the same drop behavior.
+        """
+        return getattr(self.interface, 'max_read_size', None) or DEFAULT_MAX_READ
+
 
 class SwitchNode(Node):
     def __init__(self, obj=None):
@@ -215,7 +230,8 @@ class MemoryNode(Node):
 
         return self
 
-    def read(self, addr, count):
+    def _read_once(self, addr, count):
+        """Issue a single read request and return the response data."""
         pkt = packet.ReadRequestPacket()
         pkt.path = self.path
         pkt.addr = addr
@@ -229,6 +245,77 @@ class MemoryNode(Node):
         pkt.count_width = self.count_width
         pkt.parse()
         return pkt.data
+
+    def _maybe_probe(self, size):
+        """Lazily measure the interface transfer limit on the first oversized request.
+
+        Requests at or below DEFAULT_MAX_READ never trigger a probe; once the
+        interface has been measured, later requests reuse the result. Best
+        effort only - probe failures leave the default limit in place.
+        """
+        if size > DEFAULT_MAX_READ and getattr(self.interface, 'max_read_size', None) is None:
+            try:
+                self.probe_max_read()
+            except Exception:
+                pass
+
+    def read(self, addr, count):
+        """Read count bytes, chunking to stay within the interface transfer limit."""
+        self._maybe_probe(count)
+        limit = min(self.get_max_read_size(), 0xffff)
+
+        data = b''
+
+        while len(data) < count:
+            n = min(count - len(data), limit)
+            chunk = self._read_once(addr+len(data), n)
+            if len(chunk) == 0:
+                raise Exception(f"Short read at offset {len(data)} of {count} bytes")
+            data += chunk
+
+        return data
+
+    def probe_max_read(self, sizes=None, timeout=1.0):
+        """Measure the largest single-request read this design supports.
+
+        Sends escalating read requests from address 0 until one fails (some
+        designs silently drop oversized responses) and records the result on
+        the interface as max_read_size, which read() then uses for chunking.
+
+        Called automatically (lazily, best effort) by read()/write() when a
+        request exceeds DEFAULT_MAX_READ and the interface has not been
+        measured yet; may also be called explicitly.
+
+        Note: reads address 0 of this node, so avoid probing nodes where
+        reads have side effects. Returns the measured size in bytes, or 0
+        if even the smallest request failed (baud/link problem).
+        """
+        if sizes is None:
+            sizes = [64, 128, 256, 384, 448, 512, 768, 1024, 2048, 4096]
+
+        old_timeout = getattr(self.interface, 'timeout', None)
+        best = 0
+
+        try:
+            if old_timeout is not None:
+                self.interface.timeout = timeout
+
+            for size in sizes:
+                try:
+                    data = self._read_once(0, size)
+                except Exception:
+                    break
+                if len(data) != size:
+                    break
+                best = size
+        finally:
+            if old_timeout is not None:
+                self.interface.timeout = old_timeout
+
+        if best > 0:
+            self.interface.max_read_size = best
+
+        return best
 
     def read_words(self, addr, count, ws=2):
         data = self.read(addr, count*ws)
@@ -255,7 +342,8 @@ class MemoryNode(Node):
     def read_qword(self, addr):
         return self.read_qwords(addr, 1)[0]
 
-    def write(self, addr, data):
+    def _write_once(self, addr, data):
+        """Issue a single write request and return the reported byte count."""
         pkt = packet.WriteRequestPacket()
         pkt.path = self.path
         pkt.addr = addr
@@ -269,6 +357,25 @@ class MemoryNode(Node):
         pkt.count_width = self.count_width
         pkt.parse()
         return pkt.count
+
+    def write(self, addr, data):
+        """Write data, chunking to stay within the interface transfer limit.
+
+        Oversized write requests are subject to the same drop behavior as
+        oversized reads, so get_max_read_size() applies in both directions.
+        """
+        self._maybe_probe(len(data))
+        limit = min(self.get_max_read_size(), 0xffff)
+
+        total = 0
+        offset = 0
+
+        while offset < len(data):
+            n = min(len(data) - offset, limit)
+            total += self._write_once(addr+offset, data[offset:offset+n])
+            offset += n
+
+        return total
 
     def write_words(self, addr, data, ws=2):
         words = data

@@ -53,7 +53,7 @@ def resolve_nodes(root, path, cls, all_matches):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-p', '--port', type=str, default='/dev/ttyUSB0', help="Port")
-    parser.add_argument('-b', '--baud', type=int, default=115200, help="Baud rate")
+    parser.add_argument('-b', '--baud', type=int, default=115200, help="Baud rate (0 = auto-detect)")
     parser.add_argument('-H', '--host', type=str, help="Host (i.e. 192.168.1.128:14000)")
     parser.add_argument('--all', action='store_true', help="Operate on all auto-detected nodes (multiple matches)")
     parser.add_argument('--enum', action='store_true', help="Enumerate modules")
@@ -76,6 +76,15 @@ def main():
         intf = interface.SerialInterface(args.port, args.baud)
 
     n = intf.enumerate()
+
+    if args.baud == 0:
+        # diagnostic feedback on what auto-detection found (stderr keeps stdout clean)
+        try:
+            bridge = getattr(intf, 'bridge', None)
+            bdesc = f"{bridge[2]} [{bridge[0]:04x}:{bridge[1]:04x}]" if bridge else "unknown"
+            print(f"auto-detect: bridge {bdesc}, candidates {getattr(intf, 'baud_candidates', ())}, locked {getattr(intf, 'baud', '?')} baud (nominal)", file=sys.stderr)
+        except Exception:
+            pass
 
     status = 0
 

@@ -53,7 +53,7 @@ def resolve_nodes(root, path, cls, all_matches):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-p', '--port', type=str, default='/dev/ttyUSB0', help="Port")
-    parser.add_argument('-b', '--baud', type=int, default=115200, help="Baud rate (0 = auto-detect)")
+    parser.add_argument('-b', '--baud', type=int, default=0, help="Baud rate (0 = auto-detect)")
     parser.add_argument('-H', '--host', type=str, help="Host (i.e. 192.168.1.128:14000)")
     parser.add_argument('--all', action='store_true', help="Operate on all auto-detected nodes (multiple matches)")
     parser.add_argument('--enum', action='store_true', help="Enumerate modules")

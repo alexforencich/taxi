@@ -230,22 +230,6 @@ class MemoryNode(Node):
 
         return self
 
-    def _read_once(self, addr, count):
-        """Issue a single read request and return the response data."""
-        pkt = packet.ReadRequestPacket()
-        pkt.path = self.path
-        pkt.addr = addr
-        pkt.data = b''
-        pkt.count = count
-        pkt.addr_width = self.byte_addr_width
-        pkt.count_width = self.count_width
-        self.interface.send(pkt)
-        pkt = self.interface.receive()
-        pkt.addr_width = self.byte_addr_width
-        pkt.count_width = self.count_width
-        pkt.parse()
-        return pkt.data
-
     def _maybe_probe(self, size):
         """Lazily measure the interface transfer limit on the first oversized request.
 
@@ -259,21 +243,124 @@ class MemoryNode(Node):
             except Exception:
                 pass
 
+    def _read_chunks(self, chunks, max_pending=64):
+        """Issue pipelined reads for (addr, size) chunks and return the data.
+
+        max_pending acts as an in-flight budget: requests are issued
+        continuously until the budget is full, then each collected response
+        frees one credit and the next chunk is issued immediately, keeping
+        the window full instead of draining a whole group before refilling.
+        Responses for a single node arrive in issue order; each response's
+        echoed type, address and length are verified, and any mismatch
+        raises. Chunks are used exactly as given - no probing or chunk-size
+        limiting here.
+        """
+        datas = []
+
+        next_send = 0
+        next_recv = 0
+
+        while next_recv < len(chunks):
+            # top up the in-flight budget before waiting for completions
+            if next_send < len(chunks) and next_send-next_recv < max_pending:
+                (addr, size) = chunks[next_send]
+
+                pkt = packet.ReadRequestPacket()
+                pkt.path = self.path
+                pkt.addr = addr
+                pkt.data = b''
+                pkt.count = size
+                pkt.addr_width = self.byte_addr_width
+                pkt.count_width = self.count_width
+                self.interface.send(pkt)
+
+                next_send += 1
+                continue
+
+            (addr, size) = chunks[next_recv]
+
+            pkt = self.interface.receive()
+            pkt.addr_width = self.byte_addr_width
+            pkt.count_width = self.count_width
+            pkt.parse()
+
+            if pkt.ptype != 0x11:
+                raise Exception(f"Unexpected response type {pkt.ptype:#x} while reading [{self.path_string()}]")
+
+            if pkt.addr != addr:
+                raise Exception(f"Read response address mismatch at [{self.path_string()}]: expected {addr:#x}, got {pkt.addr:#x}")
+
+            if len(pkt.data) != size:
+                raise Exception(f"Short read at [{self.path_string()}] offset {addr:#x}: expected {size} bytes, got {len(pkt.data)}")
+
+            datas.append(pkt.data)
+
+            next_recv += 1
+
+        return datas
+
+    def read_many(self, ops, max_pending=64):
+        """Read multiple (addr, count) regions as one pipelined transaction.
+
+        All read requests are issued before their responses are collected, so
+        the batch costs wire transfer time rather than one round trip per
+        request. This is the fast path for workloads made of many small
+        independent register reads, which would otherwise serialize at one
+        request round trip each.
+
+        Requests to a single node return in order; each response's echoed
+        address and length are still verified to catch link desynchronization
+        or misrouted traffic early.
+
+        Args:
+            ops: iterable of (addr, count) pairs.
+            max_pending: in-flight budget - maximum number of wire requests
+                kept outstanding at once. Requests are issued continuously
+                until the budget is full, and each completed response frees
+                a credit for the next request, keeping the window full. This
+                bounds in-flight data as well - lower it for transports
+                without flow control (e.g. UDP), where a burst of requests
+                could overflow the design's receive path.
+
+        Returns:
+            List of bytes objects, one per op, in issue order. Empty ops
+            (count == 0) yield empty bytes.
+        """
+        ops = [(int(addr), int(count)) for addr, count in ops]
+
+        if len(ops) == 0:
+            return []
+
+        self._maybe_probe(max(count for _, count in ops))
+        limit = min(self.get_max_read_size(), (1 << self.count_width)-1)
+
+        # expand into wire-level chunks, tracking the owning op of each
+        chunks = []
+        owners = []
+        for i, (addr, count) in enumerate(ops):
+            offset = 0
+            while offset < count:
+                n = min(count - offset, limit)
+                chunks.append((addr+offset, n))
+                owners.append(i)
+                offset += n
+
+        datas = self._read_chunks(chunks, max_pending)
+
+        results = [bytearray() for _ in ops]
+        for i, data in zip(owners, datas):
+            results[i].extend(data)
+
+        return [bytes(r) for r in results]
+
     def read(self, addr, count):
-        """Read count bytes, chunking to stay within the interface transfer limit."""
-        self._maybe_probe(count)
-        limit = min(self.get_max_read_size(), 0xffff)
+        """Read count bytes.
 
-        data = b''
-
-        while len(data) < count:
-            n = min(count - len(data), limit)
-            chunk = self._read_once(addr+len(data), n)
-            if len(chunk) == 0:
-                raise Exception(f"Short read at offset {len(data)} of {count} bytes")
-            data += chunk
-
-        return data
+        Thin wrapper around read_many() for a single region; the batch path
+        handles probing, chunking to the interface transfer limit, and
+        response verification.
+        """
+        return self.read_many([(addr, count)])[0]
 
     def probe_max_read(self, sizes=None, timeout=1.0):
         """Measure the largest single-request read this design supports.
@@ -302,10 +389,10 @@ class MemoryNode(Node):
 
             for size in sizes:
                 try:
-                    data = self._read_once(0, size)
+                    # single chunk, sent as-is: no probing or chunk-size
+                    # limiting applies inside _read_chunks()
+                    self._read_chunks([(0, size)])
                 except Exception:
-                    break
-                if len(data) != size:
                     break
                 best = size
         finally:
@@ -342,40 +429,112 @@ class MemoryNode(Node):
     def read_qword(self, addr):
         return self.read_qwords(addr, 1)[0]
 
-    def _write_once(self, addr, data):
-        """Issue a single write request and return the reported byte count."""
-        pkt = packet.WriteRequestPacket()
-        pkt.path = self.path
-        pkt.addr = addr
-        pkt.data = data
-        pkt.count = len(data)
-        pkt.addr_width = self.byte_addr_width
-        pkt.count_width = self.count_width
-        self.interface.send(pkt)
-        pkt = self.interface.receive()
-        pkt.addr_width = self.byte_addr_width
-        pkt.count_width = self.count_width
-        pkt.parse()
-        return pkt.count
+    def _write_chunks(self, chunks, max_pending=64):
+        """Issue pipelined writes for (addr, data) chunks and return the
+        acknowledged byte counts.
+
+        Companion to _read_chunks(), with the same in-flight budget
+        semantics; chunks are used exactly as given - no probing or
+        chunk-size limiting here.
+        """
+        counts = []
+
+        next_send = 0
+        next_recv = 0
+
+        while next_recv < len(chunks):
+            # top up the in-flight budget before waiting for completions
+            if next_send < len(chunks) and next_send-next_recv < max_pending:
+                (addr, data) = chunks[next_send]
+
+                pkt = packet.WriteRequestPacket()
+                pkt.path = self.path
+                pkt.addr = addr
+                pkt.data = data
+                pkt.count = len(data)
+                pkt.addr_width = self.byte_addr_width
+                pkt.count_width = self.count_width
+                self.interface.send(pkt)
+
+                next_send += 1
+                continue
+
+            (addr, data) = chunks[next_recv]
+
+            pkt = self.interface.receive()
+            pkt.addr_width = self.byte_addr_width
+            pkt.count_width = self.count_width
+            pkt.parse()
+
+            if pkt.ptype != 0x13:
+                raise Exception(f"Unexpected response type {pkt.ptype:#x} while writing [{self.path_string()}]")
+
+            if pkt.addr != addr:
+                raise Exception(f"Write response address mismatch at [{self.path_string()}]: expected {addr:#x}, got {pkt.addr:#x}")
+
+            if pkt.count != len(data):
+                raise Exception(f"Short write at [{self.path_string()}] offset {addr:#x}: sent {len(data)} bytes, design acknowledged {pkt.count}")
+
+            counts.append(pkt.count)
+
+            next_recv += 1
+
+        return counts
+
+    def write_many(self, ops, max_pending=64):
+        """Write multiple (addr, data) regions as one pipelined transaction.
+
+        Companion to read_many(): all write requests are issued before their
+        responses are collected, for workloads of many small independent
+        register writes. Each response's echoed address and byte count are
+        verified. See read_many() for notes on max_pending and transports
+        without flow control.
+
+        Args:
+            ops: iterable of (addr, data) pairs, data being bytes-like.
+            max_pending: in-flight budget - maximum number of wire requests
+                kept outstanding at once (see read_many()).
+
+        Returns:
+            List of ints, one per op: the number of bytes the design
+            acknowledged for that region. Empty writes yield 0.
+        """
+        ops = [(int(addr), bytes(data)) for addr, data in ops]
+
+        if len(ops) == 0:
+            return []
+
+        self._maybe_probe(max(len(data) for _, data in ops))
+        limit = min(self.get_max_read_size(), (1 << self.count_width)-1)
+
+        chunks = []
+        owners = []
+        for i, (addr, data) in enumerate(ops):
+            offset = 0
+            while offset < len(data):
+                n = min(len(data) - offset, limit)
+                chunks.append((addr+offset, data[offset:offset+n]))
+                owners.append(i)
+                offset += n
+
+        counts = self._write_chunks(chunks, max_pending)
+
+        results = [0]*len(ops)
+        for i, count in zip(owners, counts):
+            results[i] += count
+
+        return results
 
     def write(self, addr, data):
-        """Write data, chunking to stay within the interface transfer limit.
+        """Write data.
 
-        Oversized write requests are subject to the same drop behavior as
-        oversized reads, so get_max_read_size() applies in both directions.
+        Thin wrapper around write_many() for a single region; the batch path
+        handles probing, chunking to the interface transfer limit (oversized
+        writes are subject to the same drop behavior as oversized reads, so
+        get_max_read_size() applies in both directions), and response
+        verification. Returns the total number of bytes acknowledged.
         """
-        self._maybe_probe(len(data))
-        limit = min(self.get_max_read_size(), 0xffff)
-
-        total = 0
-        offset = 0
-
-        while offset < len(data):
-            n = min(len(data) - offset, limit)
-            total += self._write_once(addr+offset, data[offset:offset+n])
-            offset += n
-
-        return total
+        return self.write_many([(addr, data)])[0]
 
     def write_words(self, addr, data, ws=2):
         words = data

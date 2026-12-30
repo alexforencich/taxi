@@ -77,8 +77,7 @@ class Node(object):
             self.id_pkt = id_pkt
 
         if self.id_pkt is None:
-            self.interface.send(packet.IDRequestPacket(path=self.path))
-            self.id_pkt = self.interface.receive()
+            self.id_pkt = self.interface.query(packet.IDRequestPacket(path=self.path))
 
         self.ntype = struct.unpack_from('<H', self.id_pkt.payload, 0)[0]
         self.name = struct.unpack_from('16s', self.id_pkt.payload, 16)[0].rstrip(b'\x00').decode('utf-8')
@@ -246,40 +245,26 @@ class MemoryNode(Node):
     def _read_chunks(self, chunks, max_pending=64):
         """Issue pipelined reads for (addr, size) chunks and return the data.
 
-        max_pending acts as an in-flight budget: requests are issued
-        continuously until the budget is full, then each collected response
-        frees one credit and the next chunk is issued immediately, keeping
-        the window full instead of draining a whole group before refilling.
-        Responses for a single node arrive in issue order; each response's
-        echoed type, address and length are verified, and any mismatch
-        raises. Chunks are used exactly as given - no probing or chunk-size
-        limiting here.
+        In-flight windowing is handled by interface.query_many() (max_pending
+        is its budget). Each response's echoed type, address and length are
+        verified here, and any mismatch raises. Chunks are used exactly as
+        given - no probing or chunk-size limiting.
         """
+        reqs = []
+
+        for (addr, size) in chunks:
+            pkt = packet.ReadRequestPacket()
+            pkt.path = self.path
+            pkt.addr = addr
+            pkt.data = b''
+            pkt.count = size
+            pkt.addr_width = self.byte_addr_width
+            pkt.count_width = self.count_width
+            reqs.append(pkt)
+
         datas = []
 
-        next_send = 0
-        next_recv = 0
-
-        while next_recv < len(chunks):
-            # top up the in-flight budget before waiting for completions
-            if next_send < len(chunks) and next_send-next_recv < max_pending:
-                (addr, size) = chunks[next_send]
-
-                pkt = packet.ReadRequestPacket()
-                pkt.path = self.path
-                pkt.addr = addr
-                pkt.data = b''
-                pkt.count = size
-                pkt.addr_width = self.byte_addr_width
-                pkt.count_width = self.count_width
-                self.interface.send(pkt)
-
-                next_send += 1
-                continue
-
-            (addr, size) = chunks[next_recv]
-
-            pkt = self.interface.receive()
+        for (addr, size), pkt in zip(chunks, self.interface.query_many(reqs, max_pending)):
             pkt.addr_width = self.byte_addr_width
             pkt.count_width = self.count_width
             pkt.parse()
@@ -294,8 +279,6 @@ class MemoryNode(Node):
                 raise Exception(f"Short read at [{self.path_string()}] offset {addr:#x}: expected {size} bytes, got {len(pkt.data)}")
 
             datas.append(pkt.data)
-
-            next_recv += 1
 
         return datas
 
@@ -433,35 +416,26 @@ class MemoryNode(Node):
         """Issue pipelined writes for (addr, data) chunks and return the
         acknowledged byte counts.
 
-        Companion to _read_chunks(), with the same in-flight budget
-        semantics; chunks are used exactly as given - no probing or
-        chunk-size limiting here.
+        Companion to _read_chunks(): in-flight windowing via
+        interface.query_many(), with verification of each response's echoed
+        type, address and acknowledged count. Chunks are used exactly as
+        given - no probing or chunk-size limiting here.
         """
+        reqs = []
+
+        for (addr, data) in chunks:
+            pkt = packet.WriteRequestPacket()
+            pkt.path = self.path
+            pkt.addr = addr
+            pkt.data = data
+            pkt.count = len(data)
+            pkt.addr_width = self.byte_addr_width
+            pkt.count_width = self.count_width
+            reqs.append(pkt)
+
         counts = []
 
-        next_send = 0
-        next_recv = 0
-
-        while next_recv < len(chunks):
-            # top up the in-flight budget before waiting for completions
-            if next_send < len(chunks) and next_send-next_recv < max_pending:
-                (addr, data) = chunks[next_send]
-
-                pkt = packet.WriteRequestPacket()
-                pkt.path = self.path
-                pkt.addr = addr
-                pkt.data = data
-                pkt.count = len(data)
-                pkt.addr_width = self.byte_addr_width
-                pkt.count_width = self.count_width
-                self.interface.send(pkt)
-
-                next_send += 1
-                continue
-
-            (addr, data) = chunks[next_recv]
-
-            pkt = self.interface.receive()
+        for (addr, data), pkt in zip(chunks, self.interface.query_many(reqs, max_pending)):
             pkt.addr_width = self.byte_addr_width
             pkt.count_width = self.count_width
             pkt.parse()
@@ -476,8 +450,6 @@ class MemoryNode(Node):
                 raise Exception(f"Short write at [{self.path_string()}] offset {addr:#x}: sent {len(data)} bytes, design acknowledged {pkt.count}")
 
             counts.append(pkt.count)
-
-            next_recv += 1
 
         return counts
 

@@ -90,6 +90,53 @@ class Interface(object):
     def receive(self):
         raise NotImplementedError()
 
+    def query(self, packet):
+        """Send a request packet and return its response.
+
+        Convenience wrapper for the common one-request-one-response pattern,
+        so node classes do not repeat send()+receive() in every method.
+        """
+        self.send(packet)
+        return self.receive()
+
+    def query_many(self, packets, max_pending=32):
+        """Pipeline request packets and return responses in issue order.
+
+        Credit-based in-flight window: requests are issued continuously until
+        max_pending are outstanding, then each collected response frees a
+        credit and the next request is issued immediately - keeping the window
+        full instead of draining groups. Responses for requests to a single
+        destination arrive in issue order.
+
+        max_pending bounds in-flight data as well - lower it for transports
+        without flow control (e.g. UDP), where a burst of requests could
+        overflow the design's receive path, and keep it modest for designs
+        with shallow request buffering (~128 outstanding small requests
+        overflowed the RK example's I2C module path; 32-64 was stable).
+
+        If a response fails to arrive (timeout or malformed frame), the
+        exception propagates and the link state is then undefined: remaining
+        responses may still be buffered, so callers should reset the interface
+        (e.g. flush plus an idle-delimiter nudge) before retrying.
+        """
+        packets = list(packets)
+        responses = []
+
+        next_send = 0
+        next_recv = 0
+
+        while next_recv < len(packets):
+            # top up the in-flight budget before waiting for completions
+            if next_send < len(packets) and next_send-next_recv < max_pending:
+                self.send(packets[next_send])
+                next_send += 1
+                continue
+
+            responses.append(self.receive())
+            next_recv += 1
+
+        return responses
+
     def enumerate(self):
         self._root = node.enumerate_interface(self)
         return self._root
@@ -252,10 +299,17 @@ class SerialInterface(Interface):
     def send(self, pkt):
         self.serial_port.write(cobs_encode(pkt.build())+b'\x00')
 
-    # bulk read parameters for receive(): short slices keep latency low while
-    # waiting for the next piece of a frame that spans multiple reads
-    _RX_READ_SLICE = 0.05
+    # bulk read parameters for receive(): large non-blocking reads drain the
+    # kernel buffer at line rate. pyserial's read(size) blocks until it has
+    # collected size bytes or its timeout expires - it does NOT return early
+    # when partial data arrives - so a long slice timeout would charge every
+    # sequential round trip the full slice as latency (observed: a 50 ms slice
+    # turned ~1 ms transactions into 50 ms each, making a 256-transaction I2C
+    # bus scan take 13 s of silent output). Poll instead: non-blocking reads
+    # return whatever is buffered immediately, and a short sleep paces the
+    # empty-buffer case.
     _RX_READ_SIZE = 65536
+    _RX_POLL_INTERVAL = 0.001
 
     def receive(self):
         """Collect one delimited frame using buffered bulk reads.
@@ -276,29 +330,30 @@ class SerialInterface(Interface):
         start = time.monotonic()
 
         data = None
-        while True:
-            i = buf.find(b'\x00')
-            if i >= 0:
-                data = bytes(buf[:i+1])
-                del buf[:i+1]
-                break
+        old_timeout = self.serial_port.timeout
+        try:
+            # non-blocking: read() returns whatever is buffered, immediately
+            self.serial_port.timeout = 0
 
-            if total_timeout is not None and time.monotonic() - start >= total_timeout:
-                buf.clear()
-                raise Exception("XFCP receive timeout - no complete response (check baud rate / link)")
+            while True:
+                i = buf.find(b'\x00')
+                if i >= 0:
+                    data = bytes(buf[:i+1])
+                    del buf[:i+1]
+                    break
 
-            old_timeout = self.serial_port.timeout
-            try:
-                self.serial_port.timeout = self._RX_READ_SLICE
+                if total_timeout is not None and time.monotonic() - start >= total_timeout:
+                    buf.clear()
+                    raise Exception("XFCP receive timeout - no complete response (check baud rate / link)")
+
                 chunk = self.serial_port.read(self._RX_READ_SIZE)
-            finally:
-                self.serial_port.timeout = old_timeout
-
-            if chunk:
-                buf.extend(chunk)
-            elif total_timeout is None:
-                # blocking mode: keep polling until a frame arrives
-                continue
+                if chunk:
+                    buf.extend(chunk)
+                else:
+                    # nothing buffered yet; pace the poll and re-check deadline
+                    time.sleep(self._RX_POLL_INTERVAL)
+        finally:
+            self.serial_port.timeout = old_timeout
 
         decoded = cobs_decode(data[:-1])
 

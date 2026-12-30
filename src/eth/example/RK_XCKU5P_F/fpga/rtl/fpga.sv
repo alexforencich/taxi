@@ -72,9 +72,9 @@ module fpga #
     output wire logic        qsfp_resetl,
     input  wire logic        qsfp_modprsl,
     input  wire logic        qsfp_intl,
-    output wire logic        qsfp_lpmode//,
-    // inout  wire logic        qsfp_i2c_scl,
-    // inout  wire logic        qsfp_i2c_sda
+    output wire logic        qsfp_lpmode,
+    inout  wire logic        qsfp_i2c_scl,
+    inout  wire logic        qsfp_i2c_sda
 );
 
 // Clock and reset
@@ -248,6 +248,17 @@ sync_signal_inst (
     .out({uart_rxd_int})
 );
 
+// QSFP I2C
+wire qsfp_i2c_scl_i;
+wire qsfp_i2c_scl_o;
+wire qsfp_i2c_sda_i;
+wire qsfp_i2c_sda_o;
+
+assign qsfp_i2c_scl_i = qsfp_i2c_scl;
+assign qsfp_i2c_scl = qsfp_i2c_scl_o ? 1'bz : 1'b0;
+assign qsfp_i2c_sda_i = qsfp_i2c_sda;
+assign qsfp_i2c_sda = qsfp_i2c_sda_o ? 1'bz : 1'b0;
+
 // IODELAY elements for RGMII interface to PHY
 wire [3:0] phy_rxd_int;
 wire phy_rx_ctl_int;
@@ -371,7 +382,15 @@ core_inst (
     .qsfp_resetl(qsfp_resetl),
     .qsfp_modprsl(qsfp_modprsl),
     .qsfp_intl(qsfp_intl),
-    .qsfp_lpmode(qsfp_lpmode)
+    .qsfp_lpmode(qsfp_lpmode),
+
+    /*
+     * QSFP I2C
+     */
+    .qsfp_i2c_scl_i(qsfp_i2c_scl_i),
+    .qsfp_i2c_scl_o(qsfp_i2c_scl_o),
+    .qsfp_i2c_sda_i(qsfp_i2c_sda_i),
+    .qsfp_i2c_sda_o(qsfp_i2c_sda_o)
 );
 
 endmodule

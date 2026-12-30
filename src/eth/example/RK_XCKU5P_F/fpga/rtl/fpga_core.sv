@@ -74,7 +74,11 @@ module fpga_core #
     output wire logic        qsfp_resetl,
     input  wire logic        qsfp_modprsl,
     input  wire logic        qsfp_intl,
-    output wire logic        qsfp_lpmode
+    output wire logic        qsfp_lpmode,
+    input  wire logic        qsfp_i2c_scl_i,
+    output wire logic        qsfp_i2c_scl_o,
+    input  wire logic        qsfp_i2c_sda_i,
+    output wire logic        qsfp_i2c_sda_o
 );
 
 // XFCP
@@ -106,7 +110,7 @@ xfcp_if_uart_inst (
     .prescale(16'(125000000/3000000))
 );
 
-localparam XFCP_PORTS = 2;
+localparam XFCP_PORTS = 3;
 
 taxi_axis_if #(.DATA_W(8), .USER_EN(1), .USER_W(1)) xfcp_sw_ds[XFCP_PORTS](), xfcp_sw_us[XFCP_PORTS]();
 
@@ -353,6 +357,30 @@ xfcp_mod_apb_inst (
      * APB master interface
      */
     .m_apb(gt_apb_ctrl)
+);
+
+// I2C
+taxi_xfcp_mod_i2c_master #(
+    .XFCP_EXT_ID_STR("I2C"),
+    .DEFAULT_PRESCALE(16'(125000000/200000/4))
+)
+xfcp_mod_i2c_inst (
+    .clk(clk),
+    .rst(rst),
+
+    /*
+     * XFCP upstream port
+     */
+    .xfcp_usp_ds(xfcp_sw_ds[2]),
+    .xfcp_usp_us(xfcp_sw_us[2]),
+
+    /*
+     * I2C interface
+     */
+    .i2c_scl_i(qsfp_i2c_scl_i),
+    .i2c_scl_o(qsfp_i2c_scl_o),
+    .i2c_sda_i(qsfp_i2c_sda_i),
+    .i2c_sda_o(qsfp_i2c_sda_o)
 );
 
 if (MAC_DATA_W == 512) begin: mac

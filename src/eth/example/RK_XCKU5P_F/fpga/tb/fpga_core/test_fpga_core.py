@@ -130,6 +130,10 @@ class TB:
 
         dut.btn.setimmediatevalue(0)
 
+        # QSFP I2C bus pull-ups
+        dut.qsfp_i2c_scl_i.setimmediatevalue(1)
+        dut.qsfp_i2c_sda_i.setimmediatevalue(1)
+
         cocotb.start_soon(self._run_clk())
 
     async def init(self):
@@ -272,6 +276,7 @@ def test_fpga_core(request, mac_data_w):
         os.path.join(taxi_src_dir, "xfcp", "rtl", "taxi_xfcp_switch.sv"),
         os.path.join(taxi_src_dir, "xfcp", "rtl", "taxi_xfcp_mod_apb.f"),
         os.path.join(taxi_src_dir, "xfcp", "rtl", "taxi_xfcp_mod_stats.f"),
+        os.path.join(taxi_src_dir, "xfcp", "rtl", "taxi_xfcp_mod_i2c_master.f"),
         os.path.join(taxi_src_dir, "sync", "rtl", "taxi_sync_reset.sv"),
         os.path.join(taxi_src_dir, "sync", "rtl", "taxi_sync_signal.sv"),
         os.path.join(taxi_src_dir, "io", "rtl", "taxi_debounce_switch.sv"),

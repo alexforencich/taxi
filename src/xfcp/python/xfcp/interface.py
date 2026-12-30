@@ -9,6 +9,7 @@ Authors:
 """
 
 import os
+import time
 
 import serial
 import socket
@@ -171,6 +172,9 @@ class SerialInterface(Interface):
         self.bridge = None
         self.baud_candidates = ()
 
+        # internal buffer for bulk-read frame collection (see receive())
+        self._rx_buf = bytearray()
+
         if baud == 0:
             # auto-detect: probe candidate rates until an ID query gets a valid response
             probe_timeout = min(timeout, DEFAULT_BAUD_PROBE_TIMEOUT) if timeout > 0 else DEFAULT_BAUD_PROBE_TIMEOUT
@@ -248,12 +252,53 @@ class SerialInterface(Interface):
     def send(self, pkt):
         self.serial_port.write(cobs_encode(pkt.build())+b'\x00')
 
-    def receive(self):
-        data = self.serial_port.read_until(b'\x00')
+    # bulk read parameters for receive(): short slices keep latency low while
+    # waiting for the next piece of a frame that spans multiple reads
+    _RX_READ_SLICE = 0.05
+    _RX_READ_SIZE = 65536
 
-        if len(data) == 0 or data[-1:] != b'\x00':
-            # no complete frame within the timeout - wrong baud, dead link, etc.
-            raise Exception("XFCP receive timeout - no complete response (check baud rate / link)")
+    def receive(self):
+        """Collect one delimited frame using buffered bulk reads.
+
+        pyserial's read_until() consumes the port one byte at a time (a
+        select+read syscall pair per byte), which cannot keep up with
+        sustained high-baud response streams - observed on FTDI at ~3 Mbaud,
+        where the resulting kernel/driver backlog corrupted frames (clean but
+        short packets, spurious delimiters). Bulk reading into an internal
+        buffer and scanning for the delimiter keeps host-side consumption at
+        line rate. Timeout semantics match the original: the port timeout
+        bounds the wait for one complete frame; partial data is discarded on
+        expiry so stale bytes cannot poison later reads.
+        """
+        buf = self._rx_buf
+
+        total_timeout = self.serial_port.timeout
+        start = time.monotonic()
+
+        data = None
+        while True:
+            i = buf.find(b'\x00')
+            if i >= 0:
+                data = bytes(buf[:i+1])
+                del buf[:i+1]
+                break
+
+            if total_timeout is not None and time.monotonic() - start >= total_timeout:
+                buf.clear()
+                raise Exception("XFCP receive timeout - no complete response (check baud rate / link)")
+
+            old_timeout = self.serial_port.timeout
+            try:
+                self.serial_port.timeout = self._RX_READ_SLICE
+                chunk = self.serial_port.read(self._RX_READ_SIZE)
+            finally:
+                self.serial_port.timeout = old_timeout
+
+            if chunk:
+                buf.extend(chunk)
+            elif total_timeout is None:
+                # blocking mode: keep polling until a frame arrives
+                continue
 
         decoded = cobs_decode(data[:-1])
 

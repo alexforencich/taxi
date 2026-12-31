@@ -15,7 +15,7 @@ Authors:
 /*
  * UltraScale PCIe vendor-specific capability for register access via AXI lite
  */
-module taxi_pcie_us_vsec_apb #
+module taxi_pcie_us_vsec_axil #
 (
     parameter logic [15:0] EXT_CAP_ID = 16'h000B,
     parameter logic [3:0]  EXT_CAP_VERSION = 4'h1,

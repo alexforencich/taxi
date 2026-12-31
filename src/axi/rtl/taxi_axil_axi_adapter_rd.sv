@@ -306,7 +306,7 @@ end else begin : downsize
                     s_axil_rdata_next[current_seg_reg*SEG_DATA_W +: SEG_DATA_W] = m_axi_rd.rdata;
                     s_axil_ruser_next = m_axi_rd.ruser;
                     current_seg_next = current_seg_reg + 1;
-                    if (m_axi.rresp != 0) begin
+                    if (m_axi_rd.rresp != 0) begin
                         s_axil_rresp_next = m_axi_rd.rresp;
                     end
                     if (current_seg_reg == SEG_COUNT_W'(SEG_COUNT-1)) begin

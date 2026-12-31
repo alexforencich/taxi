@@ -365,7 +365,7 @@ end else begin : downsize
                     m_axi_wstrb_next = strb_next[current_seg_reg*SEG_STRB_W +: SEG_STRB_W];
                     s_axil_buser_next = m_axi_wr.buser;
                     current_seg_next = current_seg_reg + 1;
-                    if (m_axi.bresp != 0) begin
+                    if (m_axi_wr.bresp != 0) begin
                         s_axil_bresp_next = m_axi_wr.bresp;
                     end
                     if (current_seg_reg == 0) begin

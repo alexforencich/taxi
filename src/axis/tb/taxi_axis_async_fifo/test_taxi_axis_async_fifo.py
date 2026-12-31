@@ -412,6 +412,43 @@ async def run_test_shift_out_sink_reset(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(("frame_count", [1, 2]))
+async def run_test_source_reset_no_replay(dut, frame_count=None):
+
+    tb = TB(dut)
+
+    await tb.reset()
+
+    test_data = bytearray(itertools.islice(itertools.cycle(range(256)), 64))
+
+    # send and fully drain an exact number of frames so the frame commit
+    # pointer handshake settles into a known idle state
+    for k in range(frame_count):
+        test_frame = AxiStreamFrame(test_data)
+        await tb.source.send(test_frame)
+
+        rx_frame = await tb.sink.recv()
+
+        assert rx_frame.tdata == test_data
+
+    assert tb.sink.empty()
+
+    for k in range(64):
+        await RisingEdge(dut.s_clk)
+
+    # a source-only reset flushes the FIFO; nothing may emerge on the output
+    await tb.reset_source()
+
+    for k in range(512):
+        await RisingEdge(dut.m_clk)
+
+    assert tb.sink.empty(), "FIFO replayed stale contents after source-only reset"
+
+    await RisingEdge(dut.s_clk)
+    await RisingEdge(dut.s_clk)
+
+
+@cocotb.test()
 async def run_test_pause(dut):
 
     tb = TB(dut)

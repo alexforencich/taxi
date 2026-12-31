@@ -575,6 +575,7 @@ always_ff @(posedge m_clk) begin
 
     if (FRAME_FIFO && m_rst_sync) begin
         wr_ptr_gray_sync1_reg <= '0;
+        wr_ptr_commit_sync_reg <= '0;
     end
 
     if (m_rst) begin

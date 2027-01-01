@@ -20,7 +20,9 @@ module taxi_axi_ram #
     // Width of address bus in bits
     parameter ADDR_W = 16,
     // Extra pipeline register on output
-    parameter logic PIPELINE_OUTPUT = 1'b0
+    parameter logic PIPELINE_OUTPUT = 1'b0,
+    // Enable WRAP burst addressing support
+    parameter logic WRAP_EN = 1'b0
 )
 (
     input  wire logic   clk,
@@ -42,6 +44,9 @@ localparam RD_ID_W = s_axi_rd.ID_W;
 localparam VALID_ADDR_W = ADDR_W - $clog2(STRB_W);
 localparam BYTE_LANES = STRB_W;
 localparam BYTE_W = DATA_W/BYTE_LANES;
+// WRAP bursts are limited to 2, 4, 8 or 16 beats and the transfer size cannot
+// exceed the bus width, bounding the wrap region mask
+localparam WRAP_MASK_W = $clog2(DATA_W/8) + 4;
 
 // check configuration
 if (BYTE_W * STRB_W != DATA_W)
@@ -79,11 +84,15 @@ logic [ADDR_W-1:0] write_addr_reg = '0, write_addr_next;
 logic [7:0] write_count_reg = 8'd0, write_count_next;
 logic [2:0] write_size_reg = 3'd0, write_size_next;
 logic [1:0] write_burst_reg = 2'd0, write_burst_next;
+// wrap region mask (total transfer size - 1)
+logic [WRAP_MASK_W-1:0] write_wrap_mask_reg = '0, write_wrap_mask_next;
 logic [RD_ID_W-1:0] read_id_reg = '0, read_id_next;
 logic [ADDR_W-1:0] read_addr_reg = '0, read_addr_next;
 logic [7:0] read_count_reg = 8'd0, read_count_next;
 logic [2:0] read_size_reg = 3'd0, read_size_next;
 logic [1:0] read_burst_reg = 2'd0, read_burst_next;
+// wrap region mask (total transfer size - 1)
+logic [WRAP_MASK_W-1:0] read_wrap_mask_reg = '0, read_wrap_mask_next;
 
 logic s_axi_awready_reg = 1'b0, s_axi_awready_next;
 logic s_axi_wready_reg = 1'b0, s_axi_wready_next;
@@ -104,6 +113,18 @@ logic [DATA_W-1:0] mem[2**VALID_ADDR_W] = '{default: '0};
 
 wire [VALID_ADDR_W-1:0] read_addr_valid = VALID_ADDR_W'(read_addr_reg >> (ADDR_W - VALID_ADDR_W));
 wire [VALID_ADDR_W-1:0] write_addr_valid = VALID_ADDR_W'(write_addr_reg >> (ADDR_W - VALID_ADDR_W));
+
+// WRAP burst region mask; the total transfer size is always a power of two for
+// WRAP bursts and the region is aligned to it, so beat addresses can be wrapped
+// by masking the incremented address back into the region.  Beat counts are
+// restricted to 2, 4, 8 or 16 by the specification, so reducing awlen/arlen to
+// their low bits clamps any illegal length into that envelope
+wire [4:0] aw_wrap_beats = {1'b0, s_axi_wr.awlen[3:0]} + 5'd1;
+wire [WRAP_MASK_W-1:0] aw_wrap_total = WRAP_MASK_W'(aw_wrap_beats) << s_axi_wr.awsize;
+wire [WRAP_MASK_W-1:0] aw_wrap_mask = aw_wrap_total - 1'b1;
+wire [4:0] ar_wrap_beats = {1'b0, s_axi_rd.arlen[3:0]} + 5'd1;
+wire [WRAP_MASK_W-1:0] ar_wrap_total = WRAP_MASK_W'(ar_wrap_beats) << s_axi_rd.arsize;
+wire [WRAP_MASK_W-1:0] ar_wrap_mask = ar_wrap_total - 1'b1;
 
 assign s_axi_wr.awready = s_axi_awready_reg;
 assign s_axi_wr.wready = s_axi_wready_reg;
@@ -130,6 +151,7 @@ always_comb begin
     write_count_next = write_count_reg;
     write_size_next = write_size_reg;
     write_burst_next = write_burst_reg;
+    write_wrap_mask_next = write_wrap_mask_reg;
 
     s_axi_awready_next = 1'b0;
     s_axi_wready_next = 1'b0;
@@ -147,6 +169,11 @@ always_comb begin
                 write_size_next = s_axi_wr.awsize <= 3'($clog2(STRB_W)) ? s_axi_wr.awsize : 3'($clog2(STRB_W));
                 write_burst_next = s_axi_wr.awburst;
 
+                if (WRAP_EN && (s_axi_wr.awburst == 2'b10)) begin
+                    // WRAP burst; capture the wrap region mask
+                    write_wrap_mask_next = aw_wrap_mask;
+                end
+
                 s_axi_awready_next = 1'b0;
                 s_axi_wready_next = 1'b1;
                 write_state_next = WRITE_STATE_BURST;
@@ -160,7 +187,15 @@ always_comb begin
             if (s_axi_wr.wready && s_axi_wr.wvalid) begin
                 mem_wr_en = 1'b1;
                 if (write_burst_reg != 2'b00) begin
-                    write_addr_next = write_addr_reg + (1 << write_size_reg);
+                    if (WRAP_EN && (write_burst_reg == 2'b10)) begin
+                        // WRAP burst; the region is aligned to its total size, so
+                        // keeping the high address bits and letting the low bits
+                        // wrap within the sum reproduces the wrap-around
+                        write_addr_next = (write_addr_reg & ~ADDR_W'(write_wrap_mask_reg)) |
+                                          ((write_addr_reg + (1 << write_size_reg)) & ADDR_W'(write_wrap_mask_reg));
+                    end else begin
+                        write_addr_next = write_addr_reg + (1 << write_size_reg);
+                    end
                 end
                 write_count_next = write_count_reg - 1;
                 if (write_count_reg > 0) begin
@@ -204,6 +239,7 @@ always_ff @(posedge clk) begin
     write_count_reg <= write_count_next;
     write_size_reg <= write_size_next;
     write_burst_reg <= write_burst_next;
+    write_wrap_mask_reg <= write_wrap_mask_next;
 
     s_axi_awready_reg <= s_axi_awready_next;
     s_axi_wready_reg <= s_axi_wready_next;
@@ -239,6 +275,7 @@ always_comb begin
     read_count_next = read_count_reg;
     read_size_next = read_size_reg;
     read_burst_next = read_burst_reg;
+    read_wrap_mask_next = read_wrap_mask_reg;
 
     s_axi_arready_next = 1'b0;
 
@@ -253,6 +290,11 @@ always_comb begin
                 read_size_next = s_axi_rd.arsize <= 3'($clog2(STRB_W)) ? s_axi_rd.arsize : 3'($clog2(STRB_W));
                 read_burst_next = s_axi_rd.arburst;
 
+                if (WRAP_EN && (s_axi_rd.arburst == 2'b10)) begin
+                    // WRAP burst; capture the wrap region mask
+                    read_wrap_mask_next = ar_wrap_mask;
+                end
+
                 s_axi_arready_next = 1'b0;
                 read_state_next = READ_STATE_BURST;
             end else begin
@@ -266,7 +308,15 @@ always_comb begin
                 s_axi_rid_next = read_id_reg;
                 s_axi_rlast_next = read_count_reg == 0;
                 if (read_burst_reg != 2'b00) begin
-                    read_addr_next = read_addr_reg + (1 << read_size_reg);
+                    if (WRAP_EN && (read_burst_reg == 2'b10)) begin
+                        // WRAP burst; the region is aligned to its total size, so
+                        // keeping the high address bits and letting the low bits
+                        // wrap within the sum reproduces the wrap-around
+                        read_addr_next = (read_addr_reg & ~ADDR_W'(read_wrap_mask_reg)) |
+                                         ((read_addr_reg + (1 << read_size_reg)) & ADDR_W'(read_wrap_mask_reg));
+                    end else begin
+                        read_addr_next = read_addr_reg + (1 << read_size_reg);
+                    end
                 end
                 read_count_next = read_count_reg - 1;
                 if (read_count_reg > 0) begin
@@ -290,6 +340,7 @@ always_ff @(posedge clk) begin
     read_count_reg <= read_count_next;
     read_size_reg <= read_size_next;
     read_burst_reg <= read_burst_next;
+    read_wrap_mask_reg <= read_wrap_mask_next;
 
     s_axi_arready_reg <= s_axi_arready_next;
     s_axi_rid_reg <= s_axi_rid_next;

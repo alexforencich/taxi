@@ -37,6 +37,7 @@ export PARAM_DATA_W := 32
 export PARAM_ADDR_W := 16
 export PARAM_STRB_W := $(shell expr $(PARAM_DATA_W) / 8 )
 export PARAM_PIPELINE_OUTPUT := 0
+export PARAM_WRAP_EN := 1
 
 ifeq ($(SIM), icarus)
 	PLUSARGS += -fst

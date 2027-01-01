@@ -22,7 +22,8 @@ module test_taxi_axi_ram #
     parameter ADDR_W = 16,
     parameter STRB_W = (DATA_W/8),
     parameter ID_W = 8,
-    parameter PIPELINE_OUTPUT = 0
+    parameter PIPELINE_OUTPUT = 0,
+    parameter WRAP_EN = 0
     /* verilator lint_on WIDTHTRUNC */
 )
 ();
@@ -39,7 +40,8 @@ taxi_axi_if #(
 
 taxi_axi_ram #(
     .ADDR_W(ADDR_W),
-    .PIPELINE_OUTPUT(PIPELINE_OUTPUT)
+    .PIPELINE_OUTPUT(PIPELINE_OUTPUT),
+    .WRAP_EN(WRAP_EN)
 )
 uut (
     .clk(clk),

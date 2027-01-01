@@ -408,8 +408,13 @@ for (genvar m = 0; m < S_COUNT; m = m + 1) begin : s_ifaces
     assign b_req[M_COUNT_P1-1] = decerr_m_axi_bvalid_reg && !b_grant[M_COUNT_P1-1];
     assign b_ack[M_COUNT_P1-1] = b_grant[M_COUNT_P1-1] && decerr_m_axi_bvalid_reg && int_axi.bready;
 
+    // decode error responses are generated locally and consume no fabric
+    // resources; they must not feed the admission control completion
+    // accounting (no transaction was started for them)
+    wire b_cpl_decerr = (b_grant_index == CL_M_COUNT_P1'(M_COUNT_P1-1));
+
     assign s_cpl_id = int_axi.bid;
-    assign s_cpl_valid = int_axi.bvalid && int_axi.bready;
+    assign s_cpl_valid = int_axi.bvalid && int_axi.bready && !b_cpl_decerr;
 
 end // s_ifaces
 

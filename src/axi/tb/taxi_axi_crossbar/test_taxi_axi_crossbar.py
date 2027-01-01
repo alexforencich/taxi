@@ -217,6 +217,58 @@ async def run_stress_test(dut, idle_inserter=None, backpressure_inserter=None):
     await RisingEdge(dut.clk)
 
 
+@cocotb.test()
+async def run_test_decode_error(dut):
+
+    tb = TB(dut)
+
+    await tb.cycle_reset()
+
+    async def run_with_timeout(coro, timeout_ns, name):
+        # fail cleanly instead of hanging if the DUT stops accepting traffic
+        task = cocotb.start_soon(coro)
+        await cocotb.triggers.First(task, Timer(timeout_ns, 'ns'))
+        if task.done():
+            return task.result()
+        task.cancel()
+        tb.log.error("%s did not complete within %d ns", name, timeout_ns)
+        return None
+
+    # default addressing maps M_COUNT*16MB from address 0; anything beyond
+    # that decodes to nothing
+    unmapped_addr = 0x04000000
+
+    # a write to an unmapped address must receive a DECERR response...
+    resp = await run_with_timeout(tb.axi_master[0].write(unmapped_addr, b'\x00'*32), 10_000, "unmapped write")
+
+    assert resp is not None, "no response to unmapped write"
+    assert int(resp.resp) == 3, f"expected DECERR, got {resp.resp}"
+
+    # ...same for a read...
+    resp = await run_with_timeout(tb.axi_master[0].read(unmapped_addr, 32), 10_000, "unmapped read")
+
+    assert resp is not None, "no response to unmapped read"
+    assert int(resp.resp) == 3, f"expected DECERR, got {resp.resp}"
+
+    # ...and the slave port must remain usable afterwards (regression: decode
+    # error completions used to corrupt the admission control counters and
+    # permanently block the port)
+    test_data = bytearray([x % 256 for x in range(64)])
+    ram_addr = 0x1000
+
+    resp = await run_with_timeout(tb.axi_master[0].write(ram_addr, test_data), 50_000, "mapped write after decode error")
+
+    assert resp is not None, "slave port blocked after decode error"
+
+    data = await run_with_timeout(tb.axi_master[0].read(ram_addr, len(test_data)), 50_000, "mapped read after decode error")
+
+    assert data is not None, "slave port blocked after decode error"
+    assert data.data == test_data
+
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+
+
 # cocotb runner
 
 tests_dir = os.path.abspath(os.path.dirname(__file__))

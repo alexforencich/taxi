@@ -40,6 +40,8 @@ export PARAM_A_PIPELINE_OUTPUT := 0
 export PARAM_B_PIPELINE_OUTPUT := 0
 export PARAM_A_INTERLEAVE := 0
 export PARAM_B_INTERLEAVE := 0
+export PARAM_A_WRAP_EN := 1
+export PARAM_B_WRAP_EN := 1
 
 ifeq ($(SIM), icarus)
 	PLUSARGS += -fst

@@ -26,7 +26,11 @@ module taxi_axi_dp_ram #
     // Interleave read and write burst cycles on port A
     parameter logic A_INTERLEAVE = 1'b0,
     // Interleave read and write burst cycles on port B
-    parameter logic B_INTERLEAVE = 1'b0
+    parameter logic B_INTERLEAVE = 1'b0,
+    // Enable WRAP burst addressing support on port A
+    parameter logic A_WRAP_EN = 1'b0,
+    // Enable WRAP burst addressing support on port B
+    parameter logic B_WRAP_EN = 1'b0
 )
 (
     /*
@@ -100,7 +104,8 @@ taxi_axi_ram_if_rdwr #(
     .WUSER_W(s_axi_wr_a.WUSER_W),
     .RUSER_W(s_axi_rd_a.RUSER_W),
     .PIPELINE_OUTPUT(A_PIPELINE_OUTPUT),
-    .INTERLEAVE(A_INTERLEAVE)
+    .INTERLEAVE(A_INTERLEAVE),
+    .WRAP_EN(A_WRAP_EN)
 )
 a_if (
     .clk(a_clk),
@@ -147,7 +152,8 @@ taxi_axi_ram_if_rdwr #(
     .WUSER_W(s_axi_wr_b.WUSER_W),
     .RUSER_W(s_axi_rd_b.RUSER_W),
     .PIPELINE_OUTPUT(B_PIPELINE_OUTPUT),
-    .INTERLEAVE(B_INTERLEAVE)
+    .INTERLEAVE(B_INTERLEAVE),
+    .WRAP_EN(B_WRAP_EN)
 )
 b_if (
     .clk(b_clk),

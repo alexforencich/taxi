@@ -34,7 +34,9 @@ module taxi_axi_ram_if_rdwr #
     // Extra pipeline register on output
     parameter logic PIPELINE_OUTPUT = 1'b0,
     // Interleave read and write burst cycles
-    parameter logic INTERLEAVE = 1'b0
+    parameter logic INTERLEAVE = 1'b0,
+    // Enable WRAP burst addressing support
+    parameter logic WRAP_EN = 1'b0
 )
 (
     input  wire logic          clk,
@@ -102,7 +104,8 @@ taxi_axi_ram_if_wr #(
     .STRB_W(STRB_W),
     .ID_W(ID_W),
     .AUSER_W(AUSER_W),
-    .WUSER_W(WUSER_W)
+    .WUSER_W(WUSER_W),
+    .WRAP_EN(WRAP_EN)
 )
 wr_inst (
     .clk(clk),
@@ -139,7 +142,8 @@ taxi_axi_ram_if_rd #(
     .ID_W(ID_W),
     .AUSER_W(AUSER_W),
     .RUSER_W(RUSER_W),
-    .PIPELINE_OUTPUT(PIPELINE_OUTPUT)
+    .PIPELINE_OUTPUT(PIPELINE_OUTPUT),
+    .WRAP_EN(WRAP_EN)
 )
 rd_inst (
     .clk(clk),

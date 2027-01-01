@@ -30,7 +30,9 @@ module taxi_axi_ram_if_rd #
     // Width of ruser signal
     parameter RUSER_W = 1,
     // Extra pipeline register on output
-    parameter logic PIPELINE_OUTPUT = 1'b0
+    parameter logic PIPELINE_OUTPUT = 1'b0,
+    // Enable WRAP burst addressing support
+    parameter logic WRAP_EN = 1'b0
 )
 (
     input  wire logic                clk,
@@ -70,6 +72,9 @@ localparam logic RUSER_EN = s_axi_rd.RUSER_EN;
 localparam VALID_ADDR_W = ADDR_W - $clog2(STRB_W);
 localparam BYTE_LANES = STRB_W;
 localparam BYTE_W = DATA_W/BYTE_LANES;
+// WRAP bursts are limited to 2, 4, 8 or 16 beats and the transfer size cannot
+// exceed the bus width, bounding the wrap region mask
+localparam WRAP_MASK_W = $clog2(DATA_W/8) + 4;
 
 // check configuration
 if (BYTE_W * STRB_W != DATA_W)
@@ -107,6 +112,8 @@ logic read_last_reg = 1'b0, read_last_next;
 logic [7:0] read_count_reg = 8'd0, read_count_next;
 logic [2:0] read_size_reg = 3'd0, read_size_next;
 logic [1:0] read_burst_reg = 2'd0, read_burst_next;
+// wrap region mask (total transfer size - 1)
+logic [WRAP_MASK_W-1:0] read_wrap_mask_reg = '0, read_wrap_mask_next;
 
 logic s_axi_arready_reg = 1'b0, s_axi_arready_next;
 logic [ID_W-1:0] s_axi_rid_pipe_reg = '0;
@@ -136,6 +143,15 @@ assign ram_rd_cmd_last = read_last_reg;
 
 assign ram_rd_resp_ready = s_axi_rd.rready || (PIPELINE_OUTPUT && !s_axi_rvalid_pipe_reg);
 
+// WRAP burst region mask; the total transfer size is always a power of two for
+// WRAP bursts and the region is aligned to it, so beat addresses can be wrapped
+// by masking the incremented address back into the region.  Beat counts are
+// restricted to 2, 4, 8 or 16 by the specification, so reducing arlen to its
+// low bits clamps any illegal length into that envelope
+wire [4:0] ar_wrap_beats = {1'b0, s_axi_rd.arlen[3:0]} + 5'd1;
+wire [WRAP_MASK_W-1:0] ar_wrap_total = WRAP_MASK_W'(ar_wrap_beats) << s_axi_rd.arsize;
+wire [WRAP_MASK_W-1:0] ar_wrap_mask = ar_wrap_total - 1'b1;
+
 always_comb begin
     state_next = STATE_IDLE;
 
@@ -152,6 +168,7 @@ always_comb begin
     read_count_next = read_count_reg;
     read_size_next = read_size_reg;
     read_burst_next = read_burst_reg;
+    read_wrap_mask_next = read_wrap_mask_reg;
 
     s_axi_arready_next = 1'b0;
 
@@ -172,6 +189,11 @@ always_comb begin
                 read_size_next = s_axi_rd.arsize <= 3'($clog2(STRB_W)) ? s_axi_rd.arsize : 3'($clog2(STRB_W));
                 read_burst_next = s_axi_rd.arburst;
 
+                if (WRAP_EN && (s_axi_rd.arburst == 2'b10)) begin
+                    // WRAP burst; capture the wrap region mask
+                    read_wrap_mask_next = ar_wrap_mask;
+                end
+
                 s_axi_arready_next = 1'b0;
                 read_last_next = read_count_next == 0;
                 read_addr_valid_next = 1'b1;
@@ -183,7 +205,15 @@ always_comb begin
         STATE_BURST: begin
             if (ram_rd_cmd_ready && ram_rd_cmd_en) begin
                 if (read_burst_reg != 2'b00) begin
-                    read_addr_next = read_addr_reg + (1 << read_size_reg);
+                    if (WRAP_EN && (read_burst_reg == 2'b10)) begin
+                        // WRAP burst; the region is aligned to its total size, so
+                        // keeping the high address bits and letting the low bits
+                        // wrap within the sum reproduces the wrap-around
+                        read_addr_next = (read_addr_reg & ~ADDR_W'(read_wrap_mask_reg)) |
+                                         ((read_addr_reg + (1 << read_size_reg)) & ADDR_W'(read_wrap_mask_reg));
+                    end else begin
+                        read_addr_next = read_addr_reg + (1 << read_size_reg);
+                    end
                 end
                 read_count_next = read_count_reg - 1;
                 read_last_next = read_count_next == 0;
@@ -217,6 +247,7 @@ always_ff @(posedge clk) begin
     read_count_reg <= read_count_next;
     read_size_reg <= read_size_next;
     read_burst_reg <= read_burst_next;
+    read_wrap_mask_reg <= read_wrap_mask_next;
 
     s_axi_arready_reg <= s_axi_arready_next;
 

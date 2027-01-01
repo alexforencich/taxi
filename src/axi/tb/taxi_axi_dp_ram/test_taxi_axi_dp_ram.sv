@@ -25,7 +25,9 @@ module test_taxi_axi_dp_ram #
     parameter logic A_PIPELINE_OUTPUT = 1'b0,
     parameter logic B_PIPELINE_OUTPUT = 1'b0,
     parameter logic A_INTERLEAVE = 1'b0,
-    parameter logic B_INTERLEAVE = 1'b0
+    parameter logic B_INTERLEAVE = 1'b0,
+    parameter logic A_WRAP_EN = 1'b0,
+    parameter logic B_WRAP_EN = 1'b0
     /* verilator lint_on WIDTHTRUNC */
 )
 ();
@@ -47,7 +49,9 @@ taxi_axi_dp_ram #(
     .A_PIPELINE_OUTPUT(A_PIPELINE_OUTPUT),
     .B_PIPELINE_OUTPUT(B_PIPELINE_OUTPUT),
     .A_INTERLEAVE(A_INTERLEAVE),
-    .B_INTERLEAVE(B_INTERLEAVE)
+    .B_INTERLEAVE(B_INTERLEAVE),
+    .A_WRAP_EN(A_WRAP_EN),
+    .B_WRAP_EN(B_WRAP_EN)
 )
 uut (
     /*

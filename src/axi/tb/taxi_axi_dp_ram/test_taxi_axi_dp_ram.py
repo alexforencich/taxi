@@ -21,7 +21,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 
-from cocotbext.axi import AxiBus, AxiMaster
+from cocotbext.axi import AxiBus, AxiBurstType, AxiMaster
 
 
 class TB(object):
@@ -235,6 +235,157 @@ async def run_stress_test(dut, idle_inserter=None, backpressure_inserter=None):
     await RisingEdge(dut.a_clk)
 
 
+def wrap_beat_addrs(start, num_bytes, length):
+    # reference implementation of AXI WRAP burst beat addresses, independent
+    # of the models under test: beats increment by the transfer size and wrap
+    # to the aligned boundary below when the top of the region is reached
+    total = num_bytes*length
+    lower = (start // total) * total
+    upper = lower + total
+    addrs = []
+    cur = start
+    for n in range(length):
+        addrs.append(cur)
+        cur += num_bytes
+        if cur == upper:
+            cur = lower
+    return addrs
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    ("size", [None]+list(range(max_burst_size))),
+    ("port", [0, 1]),
+)
+async def run_test_wrap(dut, size=None, port=0):
+
+    tb = TB(dut)
+
+    axi_master = tb.axi_master[port]
+
+    if size is None:
+        size = axi_master.write_if.max_burst_size
+
+    num_bytes = 2**size
+
+    await tb.cycle_reset()
+
+    base = 0x8000
+
+    for beats in (2, 4, 8, 16):
+        total = num_bytes*beats
+
+        # canaries around the working region to catch stray beat placement
+        pre_fill = bytes([0xc0 + i % 16 for i in range(32)])
+        await axi_master.write(base-32, pre_fill)
+        await axi_master.write(base+total, pre_fill)
+
+        for pre in range(1, beats):
+            # critical word first style: `pre` beats at the top of the wrap
+            # region, the remainder wraps to the bottom
+            start = base + total - pre*num_bytes
+
+            test_data = bytearray([(i*11 + 3) % 256 for i in range(total)])
+
+            await axi_master.write(start, test_data, burst=AxiBurstType.WRAP, size=size)
+
+            # read the whole region back with a plain INCR burst and check
+            # every beat landed at its spec address
+            addrs = wrap_beat_addrs(start, num_bytes, beats)
+
+            expected = bytearray(pre_fill + bytes(total) + pre_fill)
+            for n, addr in enumerate(addrs):
+                rel = addr - (base-32)
+                expected[rel:rel+num_bytes] = test_data[n*num_bytes:(n+1)*num_bytes]
+
+            data = await axi_master.read(base-32, total+64)
+
+            assert data.data == bytes(expected), f"wrap beat placement mismatch at beats {beats} pre {pre}"
+
+            # read back through the master from the wrapped start; beat order
+            # must round trip
+            resp = await axi_master.read(start, total, burst=AxiBurstType.WRAP, size=size)
+            assert bytes(resp.data) == bytes(test_data), "wrapped readback mismatch"
+
+            # read back from a different offset within the region; expectation
+            # derived from the region contents in wrap order
+            start2 = base + ((pre + 1) % beats)*num_bytes
+            addrs2 = wrap_beat_addrs(start2, num_bytes, beats)
+            region = bytes(data.data)[32:32+total]
+            expected2 = b''.join(region[addr-base:addr-base+num_bytes] for addr in addrs2)
+
+            resp = await axi_master.read(start2, total, burst=AxiBurstType.WRAP, size=size)
+            assert bytes(resp.data) == expected2, "offset wrapped readback mismatch"
+
+    await RisingEdge(dut.a_clk)
+    await RisingEdge(dut.a_clk)
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    ("size", [None]+list(range(max_burst_size))),
+    ("port", [0, 1]),
+)
+async def run_test_fixed(dut, size=None, port=0):
+
+    tb = TB(dut)
+
+    axi_master = tb.axi_master[port]
+
+    byte_lanes = axi_master.write_if.byte_lanes
+
+    if size is None:
+        size = axi_master.write_if.max_burst_size
+
+    num_bytes = 2**size
+
+    await tb.cycle_reset()
+
+    base = 0x8000
+
+    for beats in (1, 2, 3, 4, 8, 16):
+        total = num_bytes*beats
+
+        # lane offsets within the word that are multiples of the transfer size;
+        # start addresses stay aligned to the transfer so the beat count is exact
+        for off in range(0, byte_lanes, num_bytes):
+            addr = base+off
+
+            tb.log.info("beats %d, offset %d", beats, off)
+
+            # canary around the working region to catch stray beat placement
+            pre_fill = bytes([0xc0 + i % 16 for i in range(96)])
+            await axi_master.write(base-32, pre_fill)
+
+            # every beat carries distinct data; under a FIXED burst all beats
+            # land on the same address, so the final memory contents must be
+            # the last beat's data with everything else untouched
+            test_data = bytearray([(i*13 + 7) % 256 for i in range(total)])
+
+            await axi_master.write(addr, test_data, burst=AxiBurstType.FIXED, size=size)
+
+            # read the whole canary region back and check placement
+            post = bytes((await axi_master.read(base-32, 96)).data)
+            rel = off + 32
+
+            assert post[:rel] == pre_fill[:rel], f"beat strayed low: addr 0x{addr:x}"
+            assert post[rel:rel+num_bytes] == bytes(test_data[-num_bytes:]), \
+                f"fixed write mismatch at addr 0x{addr:x}, got {post[rel:rel+num_bytes].hex()} want {bytes(test_data[-num_bytes:]).hex()}"
+            assert post[rel+num_bytes:] == pre_fill[rel+num_bytes:], f"beat strayed high: addr 0x{addr:x}"
+
+            # a FIXED read returns the same data on every beat; expectation
+            # derived from the region read back above
+            expected = post[rel:rel+num_bytes]*beats
+
+            resp = await axi_master.read(addr, total, burst=AxiBurstType.FIXED, size=size)
+
+            assert len(resp.data) == total, f"fixed read returned {len(resp.data)} bytes, want {total}"
+            assert bytes(resp.data) == expected, "fixed readback mismatch"
+
+    await RisingEdge(dut.a_clk)
+    await RisingEdge(dut.a_clk)
+
+
 # cocotb runner
 
 tests_dir = os.path.abspath(os.path.dirname(__file__))
@@ -279,6 +430,8 @@ def test_taxi_axi_dp_ram(request, data_w):
     parameters['B_PIPELINE_OUTPUT'] = 0
     parameters['A_INTERLEAVE'] = 0
     parameters['B_INTERLEAVE'] = 0
+    parameters['A_WRAP_EN'] = 1
+    parameters['B_WRAP_EN'] = 1
 
     extra_env = {f'PARAM_{k}': str(v) for k, v in parameters.items()}
 

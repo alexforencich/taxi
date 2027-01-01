@@ -25,7 +25,7 @@ from cocotbext.axi import AxiBus, AxiMaster, AxiRam
 
 
 class TB(object):
-    def __init__(self, dut):
+    def __init__(self, dut, read_interleave=1):
         self.dut = dut
 
         self.log = logging.getLogger("cocotb.tb")
@@ -34,7 +34,7 @@ class TB(object):
         cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
 
         self.axi_master = [AxiMaster(AxiBus.from_entity(ch), dut.clk, dut.rst) for ch in dut.s_axi]
-        self.axi_ram = [AxiRam(AxiBus.from_entity(ch), dut.clk, dut.rst, size=2**16) for ch in dut.m_axi]
+        self.axi_ram = [AxiRam(AxiBus.from_entity(ch), dut.clk, dut.rst, size=2**16, read_interleave=read_interleave) for ch in dut.m_axi]
 
         for ram in self.axi_ram:
             # prevent X propagation from screwing things up - "anything but X!"
@@ -264,6 +264,100 @@ async def run_test_decode_error(dut):
 
     assert data is not None, "slave port blocked after decode error"
     assert data.data == test_data
+
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+
+
+@cocotb.test()
+async def run_test_read_interleave(dut):
+
+    tb = TB(dut, read_interleave=4)
+
+    await tb.cycle_reset()
+
+    async def run_with_timeout(coros, timeout_ns):
+        # fail cleanly instead of hanging if the DUT stops accepting traffic;
+        # the coroutines are started concurrently and each is awaited with
+        # its own timeout window
+        if not isinstance(coros, (list, tuple)):
+            coros = [coros]
+        tasks = [cocotb.start_soon(c) for c in coros]
+        results = []
+        for task in tasks:
+            await cocotb.triggers.First(task, Timer(timeout_ns, 'ns'))
+            if task.done():
+                results.append(task.result())
+            else:
+                task.cancel()
+                tb.log.error("operation did not complete within %d ns", timeout_ns)
+                results.append(None)
+        return results
+
+    # region 0 (m_axi[0]) holds four windows, each preloaded with a distinct
+    # constant pattern so any misrouted or reordered beat fails the check
+    read_len = 64
+    patterns = []
+
+    for k in range(4):
+        ram_addr = 0x100 + k*0x100
+        fill = bytes([0xa0 + k]) * read_len
+        tb.axi_ram[0].write(ram_addr, fill)
+        patterns.append(fill)
+
+    # monitor accepted R beats on m_axi[0] to confirm interleaving occurred
+    r_seq = []
+
+    async def r_monitor():
+        while True:
+            await RisingEdge(dut.clk)
+            if dut.m_axi[0].rvalid.value == 1 and dut.m_axi[0].rready.value == 1:
+                r_seq.append(int(dut.m_axi[0].rid.value))
+
+    cocotb.start_soon(r_monitor())
+
+    # four concurrent reads with distinct IDs into the same region, spread
+    # across the available masters; the RAM model behind that m port sees
+    # multiple outstanding transactions and interleaves their R beats, so the
+    # crossbar must demux beats by rid, reassemble per-transaction streams,
+    # and keep admission/thread accounting correct under reordering
+    n_masters = len(tb.axi_master)
+
+    coros = []
+
+    for tx in range(4):
+        m = tx % n_masters
+        arid = tx // n_masters
+        coros.append(tb.axi_master[m].read(0x100 + tx*0x100, read_len, arid=arid))
+
+    results = await run_with_timeout(coros, 100_000)
+
+    for tx, resp in enumerate(results):
+        assert resp is not None, f"transaction {tx} did not complete"
+        assert resp.data == patterns[tx], f"transaction {tx} data mismatch (interleave/reorder corruption)"
+
+    tb.log.info("R beat rid sequence on m_axi[0]: %s", r_seq)
+
+    # confirm the stimulus actually produced interleaving: a rid appearing in
+    # more than one contiguous run means its beats were interrupted by beats
+    # of another transaction
+    runs = {}
+    prev = None
+    for rid in r_seq:
+        if rid != prev:
+            runs[rid] = runs.get(rid, 0) + 1
+        prev = rid
+
+    assert any(v > 1 for v in runs.values()), "no rid alternation observed - interleaving was not exercised"
+
+    # sanity: sequential traffic still works after the interleave storm
+    fill = bytes([0xfe]) * read_len
+    tb.axi_ram[0].write(0x800, fill)
+
+    results = await run_with_timeout(tb.axi_master[0].read(0x800, read_len), 50_000)
+
+    assert results[0] is not None, "slave port blocked after interleave storm"
+    assert results[0].data == fill
 
     await RisingEdge(dut.clk)
     await RisingEdge(dut.clk)

@@ -249,9 +249,10 @@ end else if (M_BYTE_LANES > S_BYTE_LANES) begin : upsize
                     addr_next = s_axi_wr.awaddr;
                     burst_next = s_axi_wr.awlen;
                     burst_size_next = s_axi_wr.awsize;
-                    if (CONVERT_BURST && s_axi_wr.awcache[1] && (CONVERT_NARROW_BURST || s_axi_wr.awsize == S_BURST_SIZE)) begin
+                    if (CONVERT_BURST && s_axi_wr.awcache[1] && s_axi_wr.awburst != 2'b00 && (CONVERT_NARROW_BURST || s_axi_wr.awsize == S_BURST_SIZE)) begin
                         // merge writes
                         // require CONVERT_BURST and awcache[1] set
+                        // FIXED bursts are never merged; every beat targets the same address, so pass them through unmodified instead
                         master_burst_size_next = M_BURST_SIZE;
                         if (CONVERT_NARROW_BURST) begin
                             m_axi_awlen_next = 8'((({8'd0, s_axi_wr.awlen} << s_axi_wr.awsize) + 16'(s_axi_wr.awaddr[M_ADDR_BIT_OFFSET-1:0])) >> M_BURST_SIZE);
@@ -291,7 +292,10 @@ end else if (M_BYTE_LANES > S_BYTE_LANES) begin : upsize
                     m_axi_wlast_int = s_axi_wr.wlast;
                     m_axi_wuser_int = s_axi_wr.wuser;
                     m_axi_wvalid_int = 1'b1;
-                    addr_next = addr_reg + (1 << burst_size_reg);
+                    if (m_axi_awburst_reg != 2'b00) begin
+                        // advance address for linear bursts; FIXED bursts retain the same address on every beat so write strobes remain in the same lane position
+                        addr_next = addr_reg + (1 << burst_size_reg);
+                    end
                     if (s_axi_wr.wlast) begin
                         s_axi_wready_next = 1'b0;
                         m_axi_bready_next = !s_axi_wr.bvalid;
@@ -528,6 +532,7 @@ end else begin : downsize
     logic first_transfer_reg = 1'b0, first_transfer_next;
 
     logic s_axi_awready_reg = 1'b0, s_axi_awready_next;
+    logic [1:0] s_axi_awburst_reg = 2'b00, s_axi_awburst_next;
     logic s_axi_wready_reg = 1'b0, s_axi_wready_next;
     logic [ID_W-1:0] s_axi_bid_reg = '0, s_axi_bid_next;
     logic [1:0] s_axi_bresp_reg = '0, s_axi_bresp_next;
@@ -578,6 +583,9 @@ end else begin : downsize
     assign m_axi_wr.awvalid = m_axi_awvalid_reg;
     assign m_axi_wr.bready = m_axi_bready_reg;
 
+    // FIXED burst passed through without splitting; the address is retained so every beat extracts from the same lane position
+    wire fixed_passthrough = (s_axi_awburst_reg == 2'b00) && (master_burst_size_reg == burst_size_reg);
+
     always_comb begin
         state_next = STATE_IDLE;
 
@@ -594,6 +602,7 @@ end else begin : downsize
         first_transfer_next = first_transfer_reg;
 
         s_axi_awready_next = 1'b0;
+        s_axi_awburst_next = s_axi_awburst_reg;
         s_axi_wready_next = 1'b0;
         s_axi_bid_next = s_axi_bid_reg;
         s_axi_bresp_next = s_axi_bresp_reg;
@@ -628,6 +637,7 @@ end else begin : downsize
 
                 if (s_axi_wr.awready && s_axi_wr.awvalid) begin
                     s_axi_awready_next = 1'b0;
+                    s_axi_awburst_next = s_axi_wr.awburst;
                     id_next = s_axi_wr.awid;
                     m_axi_awid_next = s_axi_wr.awid;
                     m_axi_awaddr_next = s_axi_wr.awaddr;
@@ -637,7 +647,10 @@ end else begin : downsize
                     burst_active_next = 1'b1;
                     if (s_axi_wr.awsize > M_BURST_SIZE) begin
                         // need to adjust burst size
-                        if (s_axi_wr.awlen >> (8+M_BURST_SIZE-s_axi_wr.awsize) != 0) begin
+                        if (s_axi_wr.awburst == 2'b00) begin
+                            // FIXED burst; each slave beat covers the same region, which is emitted as one INCR sub-burst of master-width beats and re-armed in STATE_RESP after every beat, so the length is per-beat only
+                            master_burst_next = 8'((1 << (s_axi_wr.awsize - M_BURST_SIZE)) - 1);
+                        end else if (s_axi_wr.awlen >> (8+M_BURST_SIZE-s_axi_wr.awsize) != 0) begin
                             // limit burst length to max
                             master_burst_next = 8'(32'hff << 3'(s_axi_wr.awsize-M_BURST_SIZE)) | 8'((8'(~s_axi_wr.awaddr) & 8'(8'hff >> (8-s_axi_wr.awsize))) >> M_BURST_SIZE);
                         end else begin
@@ -653,7 +666,12 @@ end else begin : downsize
                         m_axi_awlen_next = s_axi_wr.awlen;
                         m_axi_awsize_next = s_axi_wr.awsize;
                     end
-                    m_axi_awburst_next = s_axi_wr.awburst;
+                    if (s_axi_wr.awburst == 2'b00 && s_axi_wr.awsize > M_BURST_SIZE) begin
+                        // FIXED split bursts are re-emitted as INCR sub-bursts, one per slave beat
+                        m_axi_awburst_next = 2'b01;
+                    end else begin
+                        m_axi_awburst_next = s_axi_wr.awburst;
+                    end
                     m_axi_awlock_next = s_axi_wr.awlock;
                     m_axi_awcache_next = s_axi_wr.awcache;
                     m_axi_awprot_next = s_axi_wr.awprot;
@@ -682,13 +700,15 @@ end else begin : downsize
                     burst_next = burst_reg - 1;
                     burst_active_next = burst_reg != 0;
                     master_burst_next = master_burst_reg - 1;
-                    addr_next = (addr_reg + (1 << master_burst_size_reg)) & ({ADDR_W{1'b1}} << master_burst_size_reg);
+                    if (!fixed_passthrough) begin
+                        addr_next = (addr_reg + (1 << master_burst_size_reg)) & ({ADDR_W{1'b1}} << master_burst_size_reg);
+                    end
                     if (master_burst_reg == 0) begin
                         s_axi_wready_next = 1'b0;
                         m_axi_bready_next = !s_axi_wr.bvalid && !s_axi_wr.awvalid;
                         m_axi_wlast_int = 1'b1;
                         state_next = STATE_RESP;
-                    end else if (addr_next[CL_ADDR_W'(burst_size_reg)] != addr_reg[CL_ADDR_W'(burst_size_reg)]) begin
+                    end else if (fixed_passthrough || addr_next[CL_ADDR_W'(burst_size_reg)] != addr_reg[CL_ADDR_W'(burst_size_reg)]) begin
                         state_next = STATE_DATA;
                     end else begin
                         s_axi_wready_next = 1'b0;
@@ -737,14 +757,21 @@ end else begin : downsize
                         s_axi_bresp_next = m_axi_wr.bresp;
                     end
 
-                    if (burst_reg >> (8+M_BURST_SIZE-burst_size_reg) != 0) begin
-                        // limit burst length to max
-                        master_burst_next = 8'd255;
+                    if (s_axi_awburst_reg == 2'b00) begin
+                        // FIXED burst; re-arm the same per-beat INCR sub-burst at the saved start address and reset the extraction pointer to match
+                        master_burst_next = 8'((1 << (burst_size_reg - M_BURST_SIZE)) - 1);
+                        m_axi_awaddr_next = m_axi_awaddr_reg;
+                        addr_next = m_axi_awaddr_reg;
                     end else begin
-                        master_burst_next = (burst_reg << (burst_size_reg-M_BURST_SIZE)) | (8'hff >> (8-burst_size_reg) >> M_BURST_SIZE);
+                        if (burst_reg >> (8+M_BURST_SIZE-burst_size_reg) != 0) begin
+                            // limit burst length to max
+                            master_burst_next = 8'd255;
+                        end else begin
+                            master_burst_next = (burst_reg << (burst_size_reg-M_BURST_SIZE)) | (8'hff >> (8-burst_size_reg) >> M_BURST_SIZE);
+                        end
+                        m_axi_awaddr_next = addr_reg;
                     end
                     master_burst_size_next = M_BURST_SIZE;
-                    m_axi_awaddr_next = addr_reg;
                     m_axi_awlen_next = master_burst_next;
                     m_axi_awsize_next = master_burst_size_next;
                     if (burst_active_reg) begin
@@ -780,6 +807,7 @@ end else begin : downsize
         first_transfer_reg <= first_transfer_next;
 
         s_axi_awready_reg <= s_axi_awready_next;
+        s_axi_awburst_reg <= s_axi_awburst_next;
         s_axi_wready_reg <= s_axi_wready_next;
         s_axi_bid_reg <= s_axi_bid_next;
         s_axi_bresp_reg <= s_axi_bresp_next;

@@ -224,9 +224,10 @@ end else if (M_BYTE_LANES > S_BYTE_LANES) begin : upsize
                     addr_next = s_axi_rd.araddr;
                     burst_next = s_axi_rd.arlen;
                     burst_size_next = s_axi_rd.arsize;
-                    if (CONVERT_BURST && s_axi_rd.arcache[1] && (CONVERT_NARROW_BURST || s_axi_rd.arsize == S_BURST_SIZE)) begin
+                    if (CONVERT_BURST && s_axi_rd.arcache[1] && s_axi_rd.arburst != 2'b00 && (CONVERT_NARROW_BURST || s_axi_rd.arsize == S_BURST_SIZE)) begin
                         // split reads
                         // require CONVERT_BURST and arcache[1] set
+                        // FIXED bursts are never split; every beat targets the same address, so pass them through unmodified instead
                         master_burst_size_next = M_BURST_SIZE;
                         if (CONVERT_NARROW_BURST) begin
                             m_axi_arlen_next = 8'((({8'd0, s_axi_rd.arlen} << s_axi_rd.arsize) + 16'(s_axi_rd.araddr[M_ADDR_BIT_OFFSET-1:0])) >> M_BURST_SIZE);
@@ -265,7 +266,10 @@ end else if (M_BYTE_LANES > S_BYTE_LANES) begin : upsize
                     s_axi_rlast_int = m_axi_rd.rlast;
                     s_axi_ruser_int = m_axi_rd.ruser;
                     s_axi_rvalid_int = 1'b1;
-                    addr_next = addr_reg + (1 << burst_size_reg);
+                    if (m_axi_arburst_reg != 2'b00) begin
+                        // advance address for linear bursts; FIXED bursts retain the same address on every beat so read data is extracted from the same lane position
+                        addr_next = addr_reg + (1 << burst_size_reg);
+                    end
                     if (m_axi_rd.rlast) begin
                         m_axi_rready_next = 1'b0;
                         s_axi_arready_next = !m_axi_rd.arvalid;
@@ -499,6 +503,7 @@ end else begin : downsize
     logic [2:0] master_burst_size_reg = '0, master_burst_size_next;
 
     logic s_axi_arready_reg = 1'b0, s_axi_arready_next;
+    logic [1:0] s_axi_arburst_reg = 2'b00, s_axi_arburst_next;
 
     logic [ID_W-1:0] m_axi_arid_reg = '0, m_axi_arid_next;
     logic [ADDR_W-1:0] m_axi_araddr_reg = '0, m_axi_araddr_next;
@@ -540,6 +545,9 @@ end else begin : downsize
     assign m_axi_rd.arvalid = m_axi_arvalid_reg;
     assign m_axi_rd.rready = m_axi_rready_reg;
 
+    // FIXED burst passed through without splitting; the address is retained so every beat assembles into the same lane position (driven below, after the register declarations)
+    wire fixed_passthrough = (s_axi_arburst_reg == 2'b00) && (master_burst_size_reg == burst_size_reg);
+
     always_comb begin
         state_next = STATE_IDLE;
 
@@ -554,6 +562,7 @@ end else begin : downsize
         master_burst_size_next = master_burst_size_reg;
 
         s_axi_arready_next = 1'b0;
+        s_axi_arburst_next = s_axi_arburst_reg;
         m_axi_arid_next = m_axi_arid_reg;
         m_axi_araddr_next = m_axi_araddr_reg;
         m_axi_arlen_next = m_axi_arlen_reg;
@@ -585,6 +594,7 @@ end else begin : downsize
 
                 if (s_axi_rd.arready && s_axi_rd.arvalid) begin
                     s_axi_arready_next = 1'b0;
+                    s_axi_arburst_next = s_axi_rd.arburst;
                     id_next = s_axi_rd.arid;
                     m_axi_arid_next = s_axi_rd.arid;
                     m_axi_araddr_next = s_axi_rd.araddr;
@@ -593,7 +603,10 @@ end else begin : downsize
                     burst_size_next = s_axi_rd.arsize;
                     if (s_axi_rd.arsize > M_BURST_SIZE) begin
                         // need to adjust burst size
-                        if (s_axi_rd.arlen >> (8+M_BURST_SIZE-s_axi_rd.arsize) != 0) begin
+                        if (s_axi_rd.arburst == 2'b00) begin
+                            // FIXED burst; each slave beat covers the same region, which is emitted as one INCR sub-burst of master-width beats and re-armed after every beat, so the length is per-beat only
+                            master_burst_next = 8'((1 << (s_axi_rd.arsize - M_BURST_SIZE)) - 1);
+                        end else if (s_axi_rd.arlen >> (8+M_BURST_SIZE-s_axi_rd.arsize) != 0) begin
                             // limit burst length to max
                             master_burst_next = 8'(8'd255 << 3'(s_axi_rd.arsize-M_BURST_SIZE)) | 8'((8'(~s_axi_rd.araddr) & 8'(8'hff >> (8-s_axi_rd.arsize))) >> M_BURST_SIZE);
                         end else begin
@@ -609,7 +622,12 @@ end else begin : downsize
                         m_axi_arlen_next = s_axi_rd.arlen;
                         m_axi_arsize_next = s_axi_rd.arsize;
                     end
-                    m_axi_arburst_next = s_axi_rd.arburst;
+                    if (s_axi_rd.arburst == 2'b00 && s_axi_rd.arsize > M_BURST_SIZE) begin
+                        // FIXED split bursts are re-emitted as INCR sub-bursts, one per slave beat
+                        m_axi_arburst_next = 2'b01;
+                    end else begin
+                        m_axi_arburst_next = s_axi_rd.arburst;
+                    end
                     m_axi_arlock_next = s_axi_rd.arlock;
                     m_axi_arcache_next = s_axi_rd.arcache;
                     m_axi_arprot_next = s_axi_rd.arprot;
@@ -638,15 +656,24 @@ end else begin : downsize
                     s_axi_ruser_int = m_axi_rd.ruser;
                     s_axi_rvalid_int = 1'b0;
                     master_burst_next = master_burst_reg - 1;
-                    addr_next = (addr_reg + (1 << master_burst_size_reg)) & ({ADDR_W{1'b1}} << master_burst_size_reg);
-                    m_axi_araddr_next = addr_next;
-                    if (addr_next[CL_ADDR_W'(burst_size_reg)] != addr_reg[CL_ADDR_W'(burst_size_reg)]) begin
+                    if (!fixed_passthrough) begin
+                        addr_next = (addr_reg + (1 << master_burst_size_reg)) & ({ADDR_W{1'b1}} << master_burst_size_reg);
+                    end
+                    if (s_axi_arburst_reg != 2'b00) begin
+                        // FIXED bursts retain the saved start address on the master interface for every re-issued segment
+                        m_axi_araddr_next = addr_next;
+                    end
+                    if (fixed_passthrough || addr_next[CL_ADDR_W'(burst_size_reg)] != addr_reg[CL_ADDR_W'(burst_size_reg)]) begin
                         data_next = '0;
                         burst_next = burst_reg - 1;
                         s_axi_rvalid_int = 1'b1;
                     end
                     if (master_burst_reg == 0) begin
-                        if (burst_next >> (8+M_BURST_SIZE-burst_size_reg) != 0) begin
+                        if (s_axi_arburst_reg == 2'b00 && !fixed_passthrough) begin
+                            // FIXED split burst; re-arm the same per-beat INCR sub-burst at the saved start address and reset the assembly pointer to match
+                            master_burst_next = 8'((1 << (burst_size_reg - M_BURST_SIZE)) - 1);
+                            addr_next = m_axi_araddr_reg;
+                        end else if (burst_next >> (8+M_BURST_SIZE-burst_size_reg) != 0) begin
                             // limit burst length to max
                             master_burst_next = 8'd255;
                         end else begin
@@ -690,6 +717,7 @@ end else begin : downsize
         master_burst_size_reg <= master_burst_size_next;
 
         s_axi_arready_reg <= s_axi_arready_next;
+        s_axi_arburst_reg <= s_axi_arburst_next;
 
         m_axi_arid_reg <= m_axi_arid_next;
         m_axi_araddr_reg <= m_axi_araddr_next;

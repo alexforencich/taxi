@@ -45,6 +45,8 @@ module taxi_dma_desc_mux #
 
 localparam CL_PORTS = $clog2(PORTS);
 
+localparam STS_INDEX_W = CL_PORTS > 0 ? CL_PORTS : 1;
+
 localparam SRC_ADDR_W = dma_req.SRC_ADDR_W;
 localparam logic SRC_SEL_EN = dma_req.SRC_SEL_EN;
 localparam DMA_SRC_SEL_W = dma_req.SRC_SEL_W;
@@ -428,7 +430,7 @@ always_ff @(posedge clk) begin
     client_sts_error_reg <= dma_sts.sts_error;
     if (PORTS > 1) begin
         client_sts_valid_reg <= '0;
-        client_sts_valid_reg[CL_PORTS'(dma_sts.sts_tag >> (DMA_TAG_W-CL_PORTS))] <= dma_sts.sts_valid;
+        client_sts_valid_reg[STS_INDEX_W'(dma_sts.sts_tag >> (DMA_TAG_W-CL_PORTS))] <= dma_sts.sts_valid;
     end else begin
         client_sts_valid_reg <= PORTS'(dma_sts.sts_valid);
     end

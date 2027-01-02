@@ -595,7 +595,7 @@ always_comb begin
                 end
 
                 addr_delay_next = addr_next;
-                addr_next = addr_next + AXI_ADDR_W'(cycle_byte_count_next);
+                addr_next = addr_next + RAM_ADDR_W'(cycle_byte_count_next);
                 op_count_next = op_count_next - 13'(cycle_byte_count_next);
 
                 m_axi_rdata_int_next = m_axi_rd.rdata;
@@ -666,7 +666,7 @@ always_comb begin
                 end
 
                 addr_delay_next = addr_next;
-                addr_next = addr_next + AXI_ADDR_W'(cycle_byte_count_next);
+                addr_next = addr_next + RAM_ADDR_W'(cycle_byte_count_next);
                 op_count_next = op_count_next - 13'(cycle_byte_count_next);
 
                 m_axi_rdata_int_next = m_axi_rd.rdata;

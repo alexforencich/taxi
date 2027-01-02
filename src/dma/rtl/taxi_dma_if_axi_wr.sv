@@ -834,7 +834,7 @@ always_comb begin
         mask_fifo_rd_ptr_next = mask_fifo_rd_ptr_reg+1;
     end
 
-    op_tbl_write_complete_ptr = m_axi_wr.bid;
+    op_tbl_write_complete_ptr = OP_TAG_W'(m_axi_wr.bid);
     if (m_axi_wr.bresp == AXI_RESP_SLVERR) begin
         op_tbl_write_complete_error = DMA_ERROR_AXI_WR_SLVERR;
     end else if (m_axi_wr.bresp == AXI_RESP_DECERR) begin
@@ -861,11 +861,11 @@ always_comb begin
 
     if (USE_AXI_ID) begin
         // accept write completions
-        stat_wr_req_finish_tag_next = m_axi_wr.bid;
+        stat_wr_req_finish_tag_next = OP_TAG_W'(m_axi_wr.bid);
 
         m_axi_bready_next = 1'b1;
         if (m_axi_wr.bready && m_axi_wr.bvalid) begin
-            op_tbl_write_complete_ptr = m_axi_wr.bid;
+            op_tbl_write_complete_ptr = OP_TAG_W'(m_axi_wr.bid);
             op_tbl_write_complete_en = 1'b1;
             stat_wr_req_finish_valid_next = 1'b1;
         end

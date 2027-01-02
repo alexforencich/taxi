@@ -56,21 +56,21 @@ if (ram_wr[0].SEGS != SEGS || ram_wr[0].SEG_ADDR_W > SEG_ADDR_W ||
 if (DMA_SEL_W < RAM_SEL_W+$clog2(PORTS))
     $error("Error: dma_ram_wr.SEL_W must be at least $clog2(PORTS) larger than ram_wr.SEL_W (instance %m)");
 
-for (genvar n = 0; n < SEGS; n = n + 1) begin
+if (PORTS == 1) begin
 
-    if (PORTS == 1) begin
-        // degenerate case
+    // degenerate case
+    assign ram_wr[0].wr_cmd_sel = dma_ram_wr.wr_cmd_sel;
+    assign ram_wr[0].wr_cmd_addr = dma_ram_wr.wr_cmd_addr;
+    assign ram_wr[0].wr_cmd_data = dma_ram_wr.wr_cmd_data;
+    assign ram_wr[0].wr_cmd_be = dma_ram_wr.wr_cmd_be;
+    assign ram_wr[0].wr_cmd_valid = dma_ram_wr.wr_cmd_valid;
 
-        assign ram_wr[0].wr_cmd_sel = dma_ram_wr.wr_cmd_sel;
-        assign ram_wr[0].wr_cmd_addr = dma_ram_wr.wr_cmd_addr;
-        assign ram_wr[0].wr_cmd_data = dma_ram_wr.wr_cmd_data;
-        assign ram_wr[0].wr_cmd_be = dma_ram_wr.wr_cmd_be;
-        assign ram_wr[0].wr_cmd_valid = dma_ram_wr.wr_cmd_valid;
+    assign dma_ram_wr.wr_cmd_ready = ram_wr[0].wr_cmd_ready;
+    assign dma_ram_wr.wr_done = ram_wr[0].wr_done;
 
-        assign dma_ram_wr.wr_cmd_ready = ram_wr[0].wr_cmd_ready;
-        assign dma_ram_wr.wr_done = ram_wr[0].wr_done;
+end else begin
 
-    end else begin
+    for (genvar n = 0; n < SEGS; n = n + 1) begin
 
         // FIFO to maintain response ordering
         logic [FIFO_AW+1-1:0] fifo_wr_ptr_reg = '0;
